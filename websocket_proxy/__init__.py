@@ -21,9 +21,6 @@ from .connection_manager import (
     get_max_symbols_per_websocket,
     get_max_websocket_connections,
 )
-from .server import WebSocketProxy
-from .server import main as websocket_main
-
 # Set up logger
 logger = logging.getLogger(__name__)
 
@@ -144,6 +141,24 @@ register_adapter("arrow", ArrowWebSocketAdapter)
 register_adapter("hdfcsky", HDFCSkyWebSocketAdapter)
 
 # AliceBlue adapter will be registered dynamically when first used
+
+
+def __getattr__(name):
+    """Load server exports lazily so ``python -m websocket_proxy.server`` is safe.
+
+    Eagerly importing ``server`` while Python is still importing this package
+    causes runpy to execute an already-loaded module and emits an
+    unpredictable-behaviour warning on every Docker boot.
+    """
+    if name == "WebSocketProxy":
+        from .server import WebSocketProxy
+
+        return WebSocketProxy
+    if name == "websocket_main":
+        from .server import main
+
+        return main
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     # Core classes

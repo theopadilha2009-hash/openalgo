@@ -731,6 +731,15 @@ def setup_environment(app):
             db_init_time = (time.time() - db_init_start) * 1000
             logger.debug(f"All databases initialized in parallel ({db_init_time:.0f}ms)")
 
+            # Database initializers run outside Flask's request lifecycle, so
+            # teardown_appcontext never releases scoped sessions created by
+            # this worker thread.  Release them before APScheduler attempts
+            # first-boot DDL against the same SQLite file; otherwise an
+            # initializer can retain the writer lock until this thread exits.
+            from utils.db_sessions import remove_all_scoped_sessions
+
+            remove_all_scoped_sessions()
+
             # The strategy book must be listening before any order can be
             # accepted: order.placed carries the only copy of the strategy tag,
             # so an order placed before this registration loses its attribution
@@ -774,6 +783,11 @@ def setup_environment(app):
                 logger.debug("Python strategy scheduler initialized")
             except Exception as e:
                 logger.error(f"Failed to initialize Python strategy scheduler: {e}")
+            finally:
+                # Strategy restoration reads auth/master-contract state via
+                # scoped sessions.  Do not let that snapshot block the Flow
+                # scheduler's first-boot CREATE TABLE on SQLite.
+                remove_all_scoped_sessions()
 
             try:
                 from services.flow_scheduler_service import init_flow_scheduler
@@ -791,6 +805,9 @@ def setup_environment(app):
                 restore_order_update_watches()
             except Exception:
                 logger.exception("Failed to restore Flow order-update watches")
+            finally:
+                # The Historify job store performs its own first-boot DDL next.
+                remove_all_scoped_sessions()
 
             try:
                 from services.historify_scheduler_service import init_historify_scheduler
