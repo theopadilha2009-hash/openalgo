@@ -86,8 +86,11 @@ persists `copy_trading.db`; no additional container volume is needed.
 
 Open `/copy-trading` after authenticating the local OpenAlgo account. A broker login is not required
 for this page, which allows a Genial/MT5 operator to use it without connecting an unrelated broker.
-Link the same OpenAlgo username to Telegram if approval alerts should be delivered. Telegram failure
-is best-effort and never rolls back a persisted signal or state transition.
+Link the same OpenAlgo username to Telegram if approval alerts should be delivered. Telegram I/O is
+queued on OpenAlgo's existing bounded worker pool, so a slow Telegram API cannot delay signal
+ingestion or state transitions. The linked account can operate the isolated workflow with `/paper`,
+`/paperapprove <id>`, `/paperreject <id> <reason>` and `/paperclose <id> <exit_price>`. These commands
+call only the paper service and never the broker SDK.
 
 ## MT5 bridge
 
@@ -101,7 +104,10 @@ signals. It contains no `OrderSend` or other trade execution call. Its default i
 
 MQL5 does not guarantee the arrival order of trade transactions and its transaction queue is
 bounded. The bridge therefore only copies the deal ID into a fixed queue inside
-`OnTradeTransaction`; the timer resolves and sends it later. Backend idempotency absorbs replay.
+`OnTradeTransaction`; the timer persists, resolves and sends it later. A deal remains at the queue
+head until the backend accepts it. Transient failures use bounded exponential backoff, queue state
+survives terminal restarts in MT5's common file sandbox, and exhausted/permanently invalid events go
+to an account-specific dead-letter CSV for manual reconciliation. Backend idempotency absorbs replay.
 `WebRequest` is synchronous, requires an allowlisted URL and is unavailable in the MT5 Strategy
 Tester. See the official [OnTradeTransaction](https://www.mql5.com/en/docs/event_handlers/ontradetransaction)
 and [WebRequest](https://www.mql5.com/en/docs/network/webrequest) documentation.
@@ -122,16 +128,23 @@ take_profit`; SELL requires the reverse geometry.
 
 Responses are `201` for a new signal and `200` for an idempotent replay. Authentication failure is
 `401`, invalid input is `400`, kill switch is `423`, and incomplete server configuration is `503`.
+The endpoint requires JSON, rejects bodies above 16 KiB and verifies that the configured owner is an
+existing OpenAlgo account. Use HTTPS whenever MT5 and OpenAlgo are not on the same trusted machine.
 
 ## Operations and recovery
 
 - Back up `db/copy_trading.db` with the rest of the OpenAlgo database directory.
+- Inspect `Terminal/Common/Files/OpenAlgoCopyTrading/dead-letter-<account>.csv` after any bridge
+  retry exhaustion or queue-full warning, then reconcile those deal IDs manually.
 - The migration is additive and idempotent. It creates or verifies four tables and can be rerun.
 - Audit rows are never updated or deleted through the API.
 - The overview endpoint returns at most 100 signals and 100 audit rows, so request memory remains
   bounded.
 - SQLite uses the shared engine factory with `NullPool`; request teardown removes the scoped
   session.
+- Docker Compose publishes HTTP and WebSocket ports on `127.0.0.1` by default. Set
+  `DOCKER_BIND_ADDRESS=0.0.0.0` only when a firewall or authenticated TLS reverse proxy protects the
+  host.
 
 Genial live execution remains an explicit blocker. It requires official API documentation, a test
 environment, credential handling and broker conformance tests before any separately reviewed live
