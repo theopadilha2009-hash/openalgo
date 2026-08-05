@@ -1,8 +1,12 @@
 """Regression tests for the paper-only copy-trading state machine."""
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from flask import Flask, jsonify
@@ -31,9 +35,7 @@ from services.copy_trading_service import (
 @pytest.fixture(autouse=True)
 def isolated_copy_trading_database(tmp_path, monkeypatch):
     test_engine = create_db_engine(f"sqlite:///{tmp_path / 'copy-trading.db'}")
-    test_session = scoped_session(
-        sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-    )
+    test_session = scoped_session(sessionmaker(autocommit=False, autoflush=False, bind=test_engine))
     original_query = db.Base.__dict__["query"]
     monkeypatch.setattr(db, "engine", test_engine)
     monkeypatch.setattr(db, "db_session", test_session)
@@ -152,9 +154,7 @@ def test_complete_paper_lifecycle_never_creates_a_broker_order(service, permissi
     assert closed["status"] == "closed"
     assert closed["paper_order"]["status"] == "closed"
     assert Decimal(closed["paper_order"]["gross_pnl"]) == Decimal("499.50000000")
-    event_types = {
-        row.event_type for row in db.db_session.query(db.CopyAuditEvent).all()
-    }
+    event_types = {row.event_type for row in db.db_session.query(db.CopyAuditEvent).all()}
     assert {
         "signal_received",
         "analysis_completed",
@@ -272,6 +272,7 @@ def test_http_contract_enforces_csrf_session_and_webhook_secret(monkeypatch):
     app.register_blueprint(routes.copy_trading_webhook_bp)
     csrf.exempt(routes.copy_trading_webhook_bp)
     monkeypatch.setattr(routes, "notify_copy_trading_event", lambda *args, **kwargs: True)
+    monkeypatch.setattr(routes, "_copy_owner_exists", lambda username: username == "alice")
     monkeypatch.setenv("DISABLE_SESSION_EXPIRY", "true")
 
     @app.get("/test-csrf")
@@ -315,3 +316,132 @@ def test_http_contract_enforces_csrf_session_and_webhook_secret(monkeypatch):
     )
     assert replay.status_code == 200
     assert replay.get_json()["data"]["created"] is False
+
+
+def test_webhook_rejects_unreachable_owner_wrong_media_type_and_large_body(monkeypatch):
+    import blueprints.copy_trading as routes
+
+    app = Flask(__name__)
+    app.config.update(TESTING=True, RATELIMIT_ENABLED=False)
+    limiter.init_app(app)
+    app.register_blueprint(routes.copy_trading_webhook_bp)
+    client = app.test_client()
+    token = "t" * 48
+    monkeypatch.setenv("COPY_TRADING_OWNER_USER", "missing-owner")
+    monkeypatch.setenv("COPY_TRADING_WEBHOOK_TOKEN", token)
+    monkeypatch.setattr(routes, "_copy_owner_exists", lambda username: False)
+
+    missing_owner = client.post(
+        "/copy-trading/webhook/signal",
+        json=candidate_payload(),
+        headers={"X-Copy-Trading-Token": token},
+    )
+    assert missing_owner.status_code == 503
+
+    monkeypatch.setattr(routes, "_copy_owner_exists", lambda username: True)
+    wrong_media_type = client.post(
+        "/copy-trading/webhook/signal",
+        data="not-json",
+        headers={"X-Copy-Trading-Token": token, "Content-Type": "text/plain"},
+    )
+    assert wrong_media_type.status_code == 415
+    too_large = client.post(
+        "/copy-trading/webhook/signal",
+        data=b"{" + (b" " * routes._MAX_WEBHOOK_BYTES) + b"}",
+        headers={"X-Copy-Trading-Token": token, "Content-Type": "application/json"},
+    )
+    assert too_large.status_code == 413
+
+
+def test_telegram_paper_commands_are_owner_scoped_and_never_call_a_broker(
+    monkeypatch, service, permissive_policy
+):
+    import services.telegram_bot_service as telegram_module
+
+    signal, _ = service.create_signal(
+        user_id="alice",
+        payload=candidate_payload("telegram-approval"),
+        actor="alice",
+        policy=permissive_policy,
+    )
+    linked_username = {"value": "bob"}
+    monkeypatch.setattr(
+        telegram_module,
+        "get_telegram_user",
+        lambda telegram_id: {
+            "telegram_id": telegram_id,
+            "openalgo_username": linked_username["value"],
+        },
+    )
+    monkeypatch.setattr(telegram_module, "log_command", lambda *args, **kwargs: True)
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=991),
+        effective_chat=SimpleNamespace(id=991),
+        message=SimpleNamespace(reply_text=AsyncMock()),
+    )
+    context = SimpleNamespace(args=[str(signal["id"])])
+
+    bot = telegram_module.TelegramBotService()
+    asyncio.run(bot.cmd_paperapprove(update, context))
+    assert db.db_session.query(db.PaperOrder).count() == 0
+    assert "signal not found" in update.message.reply_text.await_args.args[0]
+
+    linked_username["value"] = "alice"
+    update.message.reply_text.reset_mock()
+    asyncio.run(bot.cmd_paperapprove(update, context))
+
+    paper_order = db.db_session.query(db.PaperOrder).one()
+    assert paper_order.paper_order_id.startswith("PAPER-")
+    assert "PAPER fill created" in update.message.reply_text.await_args.args[0]
+    assert not any(
+        name in Path(telegram_module.__file__).read_text()
+        for name in ("place_order_service", "OrderSend")
+    )
+
+
+def test_copy_notification_uses_existing_executor_instead_of_blocking(monkeypatch):
+    import database.telegram_db as telegram_db
+    import services.telegram_alert_service as alert_module
+    from services.copy_trading_notifier import notify_copy_trading_event
+
+    submissions = []
+
+    class RecordingExecutor:
+        def submit(self, function, *args):
+            submissions.append((function, args))
+
+    monkeypatch.setattr(
+        telegram_db,
+        "get_telegram_user_by_username",
+        lambda username: {"telegram_id": 771},
+    )
+    monkeypatch.setattr(alert_module, "alert_executor", RecordingExecutor())
+    signal = {
+        "id": 4,
+        "symbol": "PETR4",
+        "side": "BUY",
+        "status": "pending_approval",
+        "score": "80",
+        "suggested_quantity": 10,
+    }
+
+    assert notify_copy_trading_event("alice", "pending approval", signal) is True
+    assert len(submissions) == 1
+    assert submissions[0][1][0] == 771
+    assert "/paperapprove 4" in submissions[0][1][1]
+
+
+def test_mt5_bridge_persists_before_delivery_and_only_dequeues_after_outcome():
+    bridge = (
+        Path(__file__).parents[1] / "integrations/mt5/CopyTradingSignalBridge.mq5"
+    ).read_text()
+
+    assert "OrderSend" not in bridge
+    assert "FileMove(" in bridge
+    assert "if(queueDirty && !SaveQueue())" in bridge
+    assert "DeliveryResult result = SendDealSignal(dealTicket);" in bridge
+    assert "if(result == DELIVERY_OK)" in bridge
+    assert bridge.index("DeliveryResult result") < bridge.index(
+        "RemoveQueueHead();", bridge.index("DeliveryResult result")
+    )
+    assert "retry_limit_reached" in bridge

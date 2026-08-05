@@ -23,6 +23,7 @@ logger = get_logger(__name__)
 copy_trading_bp = Blueprint("copy_trading_bp", __name__)
 copy_trading_webhook_bp = Blueprint("copy_trading_webhook_bp", __name__)
 service = CopyTradingService()
+_MAX_WEBHOOK_BYTES = 16 * 1024
 
 
 def _success(data: dict, status_code: int = 200):
@@ -38,6 +39,17 @@ def _json_payload() -> dict:
     if not isinstance(payload, dict):
         raise RiskValidationError("request body must be a JSON object")
     return payload
+
+
+def _copy_owner_exists(username: str) -> bool:
+    """Verify that MT5 signals cannot be assigned to an unreachable account."""
+    from database.user_db import db_session as user_db_session
+    from database.user_db import find_user_by_exact_username
+
+    try:
+        return find_user_by_exact_username(username) is not None
+    finally:
+        user_db_session.remove()
 
 
 def _handle_expected_error(exc: Exception):
@@ -59,7 +71,9 @@ def _handle_expected_error(exc: Exception):
 @limiter.limit("120/minute")
 def overview():
     try:
-        return _success(service.overview(user_id=session["user"], status=request.args.get("status")))
+        return _success(
+            service.overview(user_id=session["user"], status=request.args.get("status"))
+        )
     except (RiskValidationError, CopyTradingSafetyError) as exc:
         return _handle_expected_error(exc)
     except Exception:
@@ -177,9 +191,7 @@ def set_kill_switch():
         enabled = payload.get("enabled")
         if not isinstance(enabled, bool):
             raise RiskValidationError("enabled must be a boolean")
-        return _success(
-            service.set_kill_switch(user_id=username, actor=username, enabled=enabled)
-        )
+        return _success(service.set_kill_switch(user_id=username, actor=username, enabled=enabled))
     except (RiskValidationError, CopyTradingSafetyError) as exc:
         return _handle_expected_error(exc)
     except Exception:
@@ -198,6 +210,14 @@ def ingest_mt5_signal():
     supplied_token = request.headers.get("X-Copy-Trading-Token", "")
     if not secrets.compare_digest(configured_token, supplied_token):
         return _error("unauthorized", 401)
+    if not _copy_owner_exists(owner):
+        return _error("configured copy-trading owner does not exist", 503)
+    if not request.is_json:
+        return _error("content type must be application/json", 415)
+    if request.content_length is None:
+        return _error("content length is required", 411)
+    if request.content_length > _MAX_WEBHOOK_BYTES:
+        return _error("request body exceeds 16 KiB", 413)
 
     try:
         signal, created = service.create_signal(

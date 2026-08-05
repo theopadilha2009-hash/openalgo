@@ -6,10 +6,10 @@ logger = get_logger(__name__)
 
 
 def notify_copy_trading_event(username: str, event_type: str, signal: dict) -> bool:
-    """Notify a linked Telegram user without affecting the persisted workflow."""
+    """Queue a linked user's notification without blocking the workflow request."""
     try:
         from database.telegram_db import get_telegram_user_by_username
-        from services.telegram_alert_service import telegram_alert_service
+        from services.telegram_alert_service import alert_executor, telegram_alert_service
 
         telegram_user = get_telegram_user_by_username(username)
         if not telegram_user:
@@ -31,9 +31,23 @@ def notify_copy_trading_event(username: str, event_type: str, signal: dict) -> b
             lines.append(f"Paper order: {order['paper_order_id']}")
         if order.get("gross_pnl") is not None:
             lines.append(f"Paper PnL: {order['gross_pnl']}")
-        return telegram_alert_service.send_alert_sync(
-            telegram_user["telegram_id"], "\n".join(lines)
+        if signal.get("status") == "pending_approval":
+            lines.extend(
+                [
+                    "",
+                    f"Approve: /paperapprove {signal.get('id')}",
+                    f"Reject: /paperreject {signal.get('id')} <reason>",
+                ]
+            )
+        elif signal.get("status") == "filled":
+            lines.extend(["", f"Close: /paperclose {signal.get('id')} <exit_price>"])
+
+        alert_executor.submit(
+            telegram_alert_service.send_alert_sync,
+            telegram_user["telegram_id"],
+            "\n".join(lines),
         )
+        return True
     except Exception:
-        logger.exception(f"Copy trading notification failed for event {event_type}")
+        logger.exception(f"Copy trading notification queueing failed for event {event_type}")
         return False
