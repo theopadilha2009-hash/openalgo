@@ -1,5 +1,6 @@
 import { BookOpen, ExternalLink, Info, Loader2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -305,6 +306,15 @@ export default function BrokerSelect() {
                   )}
                 </Button>
               </form>
+              <div className="mt-6 space-y-3 border-t pt-6 text-center">
+                <p className="text-sm text-muted-foreground">
+                  Using Genial through MT5? The isolated workflow does not require a supported
+                  OpenAlgo broker.
+                </p>
+                <Button variant="secondary" className="w-full" asChild>
+                  <Link to="/copy-trading">Open paper copy trading</Link>
+                </Button>
+              </div>
             </CardContent>
           </Card>
 
