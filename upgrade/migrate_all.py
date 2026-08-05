@@ -53,6 +53,7 @@ MIGRATIONS = [
     ("migrate_security_columns.py", "Security Columns"),
     ("migrate_sandbox.py", "Sandbox Mode"),
     ("migrate_order_mode.py", "Order Mode & Action Center"),
+    ("migrate_copy_trading.py", "Paper-only Copy Trading"),
     ("migrate_sandbox_pnl.py", "Sandbox Day-wise PnL Tracking"),
     ("migrate_sandbox_trigger_pending.py", "Sandbox Trigger-Pending Order Status"),
     ("migrate_gtt.py", "GTT Order Support"),

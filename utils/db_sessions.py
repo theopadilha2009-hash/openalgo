@@ -29,6 +29,7 @@ SCOPED_SESSION_MODULES = [
     ("database.strategy_db", "db_session"),
     ("database.user_db", "db_session"),
     ("database.action_center_db", "db_session"),
+    ("database.copy_trading_db", "db_session"),
     ("database.qty_freeze_db", "db_session"),
     ("database.sandbox_db", "db_session"),
     ("database.analyzer_db", "db_session"),
