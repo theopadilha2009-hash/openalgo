@@ -42,6 +42,7 @@ need → drill into the specific file. Don't load everything at once.
 | Scanner architecture | [scanner-architecture.md](scanner-architecture.md) |
 | WhatsApp alerts | [whatsapp.md](whatsapp.md) |
 | Telegram chart rendering | [telegram-chart-rendering.md](telegram-chart-rendering.md) |
+| B3 paper copy trading (`/copy-trading`) | [copy-trading-paper.md](copy-trading-paper.md) |
 | Health monitoring | [HEALTH_MONITORING_IMPLEMENTATION.md](HEALTH_MONITORING_IMPLEMENTATION.md) · [HEALTH_MONITOR_REACT_FRONTEND.md](HEALTH_MONITOR_REACT_FRONTEND.md) |
 
 ## Architecture, design & specs (contributors)

@@ -550,6 +550,11 @@ def react_action_center():
     return serve_react_app()
 
 
+@react_bp.route("/copy-trading", strict_slashes=False)
+def react_copy_trading():
+    return serve_react_app()
+
+
 # Historify (Historical Data Management)
 @react_bp.route("/historify", strict_slashes=False)
 def react_historify():

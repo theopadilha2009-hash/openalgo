@@ -351,6 +351,32 @@ def check_session_validity(f):
     return decorated_function
 
 
+def check_account_session(f):
+    """Require a password-authenticated OpenAlgo account, not a broker token.
+
+    Some local-only features do not need a broker connection. Password login
+    sets ``session['user']`` only after any configured login TOTP succeeds, so
+    this narrower guard keeps those features available without treating a
+    broker token as an application-login requirement.
+    """
+
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if not session.get("user"):
+            from flask import jsonify
+
+            return jsonify(
+                {
+                    "status": "error",
+                    "error": "account_session_required",
+                    "message": "Sign in to your OpenAlgo account.",
+                }
+            ), 401
+        return f(*args, **kwargs)
+
+    return decorated_function
+
+
 def invalidate_session_if_invalid(f):
     """Decorator to invalidate session if invalid without redirecting"""
 

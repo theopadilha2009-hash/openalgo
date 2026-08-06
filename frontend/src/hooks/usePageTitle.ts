@@ -69,6 +69,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/profile': 'Profile',
   '/master-contract': 'Master Contract',
   '/action-center': 'Action Center',
+  '/copy-trading': 'Copy Trading',
   '/playground': 'Playground',
   '/historify': 'Historify',
   '/historify/charts': 'Historify Charts',

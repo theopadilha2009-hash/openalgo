@@ -5,7 +5,12 @@ import concurrent.futures
 import logging
 import os
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from openalgo import api as openalgo_api
+    from telegram import Update
+    from telegram.ext import ContextTypes
 
 # Import the original threading module to run the bot in a real OS thread,
 # bypassing eventlet's monkey-patching which causes event loop conflicts.
@@ -703,6 +708,10 @@ class TelegramBotService:
                 self.application.add_handler(CommandHandler("pnl", self.cmd_pnl))
                 self.application.add_handler(CommandHandler("quote", self.cmd_quote))
                 self.application.add_handler(CommandHandler("chart", self.cmd_chart))
+                self.application.add_handler(CommandHandler("paper", self.cmd_paper))
+                self.application.add_handler(CommandHandler("paperapprove", self.cmd_paperapprove))
+                self.application.add_handler(CommandHandler("paperreject", self.cmd_paperreject))
+                self.application.add_handler(CommandHandler("paperclose", self.cmd_paperclose))
                 self.application.add_handler(CommandHandler("closeall", self.cmd_closeall))
                 self.application.add_handler(CommandHandler("stoppython", self.cmd_stoppython))
                 self.application.add_handler(CommandHandler("mode", self.cmd_mode))
@@ -919,6 +928,12 @@ class TelegramBotService:
   • interval: 1m, 5m, 15m, 30m, 1h, D (default: 5m for intraday, D for daily)
   • days: number of days (default: 5 for intraday, 252 for daily)
 
+*Paper Copy Trading:*
+/paper - View recent paper signals
+/paperapprove `<signal_id>` - Approve a simulated fill
+/paperreject `<signal_id> <reason>` - Reject a pending signal
+/paperclose `<signal_id> <exit_price>` - Close a simulated position
+
 *Remote Actions:*
 /closeall - Close all open positions (with confirmation)
 /stoppython - Stop running Python strategies (with confirmation)
@@ -1113,6 +1128,184 @@ class TelegramBotService:
             )
 
         log_command(user.id, "status", update.effective_chat.id)
+
+    async def _paper_username(self, update: Update) -> str | None:
+        """Resolve a Telegram identity to its linked OpenAlgo paper account."""
+        telegram_user = get_telegram_user(update.effective_user.id)
+        username = telegram_user.get("openalgo_username") if telegram_user else None
+        if not username:
+            await update.message.reply_text(
+                "Link your OpenAlgo account first with /link before using paper commands."
+            )
+            return None
+        return username
+
+    async def cmd_paper(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Show recent copy-trading state without touching any broker service."""
+        username = await self._paper_username(update)
+        if not username:
+            return
+
+        from database.copy_trading_db import db_session as copy_db_session
+        from services.copy_trading_service import CopyTradingService
+
+        try:
+            overview = CopyTradingService().overview(user_id=username)
+            stats = overview["statistics"]
+            lines = [
+                "COPY TRADING - PAPER ONLY",
+                f"Kill switch: {'ON' if overview['kill_switch_enabled'] else 'OFF'}",
+                (
+                    "Pending: "
+                    f"{stats['pending_approval']} | Filled: {stats['filled']} | "
+                    f"Closed: {stats['closed']}"
+                ),
+                "",
+            ]
+            signals = overview["signals"][:8]
+            if signals:
+                for signal in signals:
+                    lines.append(
+                        f"#{signal['id']} {signal['symbol']} {signal['side']} "
+                        f"x{signal['suggested_quantity']} - {signal['status']}"
+                    )
+            else:
+                lines.append("No paper signals yet.")
+            await update.message.reply_text("\n".join(lines))
+        except Exception:
+            logger.exception(f"Failed to load paper signals for Telegram user {username}")
+            await update.message.reply_text("Could not load the paper workflow. Try again later.")
+        finally:
+            copy_db_session.remove()
+            log_command(update.effective_user.id, "paper", update.effective_chat.id)
+
+    async def cmd_paperapprove(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Approve exactly one simulated order for the linked account."""
+        username = await self._paper_username(update)
+        if not username:
+            return
+        if len(context.args) != 1 or not context.args[0].isdigit():
+            await update.message.reply_text("Usage: /paperapprove <signal_id>")
+            return
+
+        from database.copy_trading_db import db_session as copy_db_session
+        from services.copy_trading_service import (
+            CopyTradingConflict,
+            CopyTradingKillSwitch,
+            CopyTradingNotFound,
+            CopyTradingSafetyError,
+            CopyTradingService,
+        )
+
+        signal_id = int(context.args[0])
+        try:
+            signal = CopyTradingService().approve_signal(
+                user_id=username,
+                signal_id=signal_id,
+                actor=f"telegram:{update.effective_user.id}",
+            )
+            order = signal["paper_order"]
+            await update.message.reply_text(
+                "PAPER fill created.\n"
+                f"Signal: #{signal_id}\n"
+                f"Order: {order['paper_order_id']}\n"
+                f"{signal['symbol']} {signal['side']} x{order['quantity']} "
+                f"@ {order['fill_price']}"
+            )
+        except (CopyTradingConflict, CopyTradingKillSwitch, CopyTradingNotFound) as exc:
+            await update.message.reply_text(f"Paper approval refused: {exc}")
+        except CopyTradingSafetyError:
+            await update.message.reply_text("Paper workflow is disabled by its safety guard.")
+        except Exception:
+            logger.exception(f"Telegram paper approval failed for signal {signal_id}")
+            await update.message.reply_text("Paper approval failed. Try again later.")
+        finally:
+            copy_db_session.remove()
+            log_command(update.effective_user.id, "paperapprove", update.effective_chat.id)
+
+    async def cmd_paperreject(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Reject a linked account's pending paper signal with an audit reason."""
+        username = await self._paper_username(update)
+        if not username:
+            return
+        if len(context.args) < 2 or not context.args[0].isdigit():
+            await update.message.reply_text("Usage: /paperreject <signal_id> <reason>")
+            return
+
+        from database.copy_trading_db import db_session as copy_db_session
+        from services.copy_trading_risk import RiskValidationError
+        from services.copy_trading_service import (
+            CopyTradingConflict,
+            CopyTradingNotFound,
+            CopyTradingSafetyError,
+            CopyTradingService,
+        )
+
+        signal_id = int(context.args[0])
+        try:
+            signal = CopyTradingService().reject_signal(
+                user_id=username,
+                signal_id=signal_id,
+                actor=f"telegram:{update.effective_user.id}",
+                reason=" ".join(context.args[1:]),
+            )
+            await update.message.reply_text(
+                f"Paper signal #{signal['id']} rejected and recorded in the audit trail."
+            )
+        except (RiskValidationError, CopyTradingConflict, CopyTradingNotFound) as exc:
+            await update.message.reply_text(f"Paper rejection refused: {exc}")
+        except CopyTradingSafetyError:
+            await update.message.reply_text("Paper workflow is disabled by its safety guard.")
+        except Exception:
+            logger.exception(f"Telegram paper rejection failed for signal {signal_id}")
+            await update.message.reply_text("Paper rejection failed. Try again later.")
+        finally:
+            copy_db_session.remove()
+            log_command(update.effective_user.id, "paperreject", update.effective_chat.id)
+
+    async def cmd_paperclose(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Close a simulated position at an operator-supplied paper price."""
+        username = await self._paper_username(update)
+        if not username:
+            return
+        if len(context.args) != 2 or not context.args[0].isdigit():
+            await update.message.reply_text("Usage: /paperclose <signal_id> <exit_price>")
+            return
+
+        from database.copy_trading_db import db_session as copy_db_session
+        from services.copy_trading_risk import RiskValidationError
+        from services.copy_trading_service import (
+            CopyTradingConflict,
+            CopyTradingNotFound,
+            CopyTradingSafetyError,
+            CopyTradingService,
+        )
+
+        signal_id = int(context.args[0])
+        try:
+            signal = CopyTradingService().close_position(
+                user_id=username,
+                signal_id=signal_id,
+                actor=f"telegram:{update.effective_user.id}",
+                exit_price=context.args[1],
+            )
+            order = signal["paper_order"]
+            await update.message.reply_text(
+                "PAPER position closed.\n"
+                f"Signal: #{signal_id}\n"
+                f"Exit: {order['exit_price']}\n"
+                f"Gross paper PnL: {order['gross_pnl']}"
+            )
+        except (RiskValidationError, CopyTradingConflict, CopyTradingNotFound) as exc:
+            await update.message.reply_text(f"Paper close refused: {exc}")
+        except CopyTradingSafetyError:
+            await update.message.reply_text("Paper workflow is disabled by its safety guard.")
+        except Exception:
+            logger.exception(f"Telegram paper close failed for signal {signal_id}")
+            await update.message.reply_text("Paper close failed. Try again later.")
+        finally:
+            copy_db_session.remove()
+            log_command(update.effective_user.id, "paperclose", update.effective_chat.id)
 
     async def cmd_orderbook(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle /orderbook command"""

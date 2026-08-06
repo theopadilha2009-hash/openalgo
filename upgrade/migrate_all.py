@@ -53,6 +53,7 @@ MIGRATIONS = [
     ("migrate_security_columns.py", "Security Columns"),
     ("migrate_sandbox.py", "Sandbox Mode"),
     ("migrate_order_mode.py", "Order Mode & Action Center"),
+    ("migrate_copy_trading.py", "Paper-only Copy Trading"),
     ("migrate_sandbox_pnl.py", "Sandbox Day-wise PnL Tracking"),
     ("migrate_sandbox_trigger_pending.py", "Sandbox Trigger-Pending Order Status"),
     ("migrate_gtt.py", "GTT Order Support"),
@@ -72,6 +73,30 @@ MIGRATIONS = [
     ("add_totp_purpose_flags.py", "Per-Purpose 2FA Flags (login/MCP/reset)"),
     ("migrate_gtt_sandbox.py", "Sandbox GTT Support & CAS F&O Close (15:40)"),
 ]
+
+
+def bootstrap_core_schema():
+    """Create current core tables before legacy migrations inspect them.
+
+    Existing installations are unaffected because both initializers use
+    ``CREATE TABLE IF NOT EXISTS``.  On a fresh volume this prevents legacy
+    column migrations from failing merely because ``auth``, ``api_keys`` or
+    the market-calendar tables do not exist yet.
+    """
+    if PROJECT_ROOT not in sys.path:
+        sys.path.insert(0, PROJECT_ROOT)
+
+    from database.auth_db import db_session as auth_session
+    from database.auth_db import init_db as init_auth_db
+    from database.market_calendar_db import db_session as calendar_session
+    from database.market_calendar_db import init_db as init_market_calendar_db
+
+    try:
+        init_auth_db()
+        init_market_calendar_db()
+    finally:
+        auth_session.remove()
+        calendar_session.remove()
 
 
 def run_migration(script_name, description):
@@ -122,6 +147,15 @@ def main():
     start_time = time.time()
     success_count = 0
     fail_count = 0
+
+    try:
+        bootstrap_core_schema()
+        print("[OK] Core schema ready for fresh-install migrations")
+    except Exception as exc:
+        # Continue so an isolated optional migration cannot prevent recovery
+        # of an existing installation, but make the bootstrap failure count.
+        print(f"[X] Core schema bootstrap failed: {exc}")
+        fail_count += 1
 
     for script_name, description in MIGRATIONS:
         if run_migration(script_name, description):

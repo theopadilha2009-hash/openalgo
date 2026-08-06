@@ -1,0 +1,10 @@
+{
+  "source_event_id": "deal-demo-1001",
+  "symbol": "PETR4",
+  "side": "BUY",
+  "entry_price": "30.00",
+  "stop_loss": "29.00",
+  "take_profit": "32.00",
+  "observed_win_rate": "0.75",
+  "sample_size": 200
+}

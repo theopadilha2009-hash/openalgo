@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { Providers } from '@/app/providers'
 import { AuthSync } from '@/components/auth/AuthSync'
+import { AccountLayout } from '@/components/layout/AccountLayout'
 import { FullWidthLayout } from '@/components/layout/FullWidthLayout'
 import { Layout } from '@/components/layout/Layout'
 import { PageLoader } from '@/components/ui/page-loader'
@@ -42,6 +43,7 @@ const ApiKey = lazy(() => import('@/pages/ApiKey'))
 const Profile = lazy(() => import('@/pages/Profile'))
 const MasterContract = lazy(() => import('@/pages/MasterContract'))
 const ActionCenter = lazy(() => import('@/pages/ActionCenter'))
+const CopyTrading = lazy(() => import('@/pages/CopyTrading'))
 
 // Platform pages
 const Platforms = lazy(() => import('@/pages/Platforms'))
@@ -180,6 +182,11 @@ function App() {
               <Route path="/broker/samco/auth" element={<SamcoAuth />} />
               {/* Dynamic broker TOTP routes for all supported brokers */}
               <Route path="/:broker/auth" element={<BrokerTOTP />} />
+
+              {/* Account routes - require local login but no broker token */}
+              <Route element={<AccountLayout />}>
+                <Route path="/copy-trading" element={<CopyTrading />} />
+              </Route>
 
               {/* Protected routes - requires broker auth */}
               <Route element={<Layout />}>

@@ -58,6 +58,7 @@ from blueprints.broker_credentials import (
 )
 from blueprints.chart_test import chart_test_bp  # Standalone chart test page (dev/testing only)
 from blueprints.chartink import chartink_bp  # Import the chartink blueprint
+from blueprints.copy_trading import copy_trading_bp, copy_trading_webhook_bp
 from blueprints.core import core_bp
 from blueprints.custom_straddle import custom_straddle_bp  # Import custom straddle blueprint
 from blueprints.dashboard import dashboard_bp
@@ -116,6 +117,7 @@ from database.apilog_db import init_db as ensure_api_log_tables_exists
 from database.apscheduler_jobstore_db import ensure_jobstore_tables_exist
 from database.auth_db import init_db as ensure_auth_tables_exists
 from database.chartink_db import init_db as ensure_chartink_tables_exists
+from database.copy_trading_db import init_db as ensure_copy_trading_tables_exists
 from database.flow_db import init_db as ensure_flow_tables_exists
 from database.historify_db import init_database as ensure_historify_tables_exists
 from database.latency_db import init_latency_db as ensure_latency_tables_exists
@@ -300,6 +302,9 @@ def create_app():
     app.register_blueprint(platforms_bp)
     app.register_blueprint(brlogin_bp)
     app.register_blueprint(core_bp)
+    app.register_blueprint(copy_trading_bp)
+    app.register_blueprint(copy_trading_webhook_bp)
+    csrf.exempt(copy_trading_webhook_bp)
     app.register_blueprint(analyzer_bp)
     app.register_blueprint(settings_bp)
     app.register_blueprint(chartink_bp)
@@ -698,6 +703,7 @@ def setup_environment(app):
                 ("Analyzer DB", ensure_analyzer_tables_exists),
                 ("Settings DB", ensure_settings_tables_exists),
                 ("Chartink DB", ensure_chartink_tables_exists),
+                ("Copy Trading DB", ensure_copy_trading_tables_exists),
                 ("Traffic Logs DB", ensure_traffic_logs_exists),
                 ("Latency DB", ensure_latency_tables_exists),
                 ("Strategy DB", ensure_strategy_tables_exists),
@@ -743,6 +749,15 @@ def setup_environment(app):
             db_init_time = (time.time() - db_init_start) * 1000
             logger.debug(f"All databases initialized ({db_init_time:.0f}ms)")
 
+            # Database initializers run outside Flask's request lifecycle, so
+            # teardown_appcontext never releases scoped sessions created by
+            # this worker thread.  Release them before APScheduler attempts
+            # first-boot DDL against the same SQLite file; otherwise an
+            # initializer can retain the writer lock until this thread exits.
+            from utils.db_sessions import remove_all_scoped_sessions
+
+            remove_all_scoped_sessions()
+
             # The strategy book must be listening before any order can be
             # accepted: order.placed carries the only copy of the strategy tag,
             # so an order placed before this registration loses its attribution
@@ -787,6 +802,11 @@ def setup_environment(app):
                 logger.debug("Python strategy scheduler initialized")
             except Exception as e:
                 logger.error(f"Failed to initialize Python strategy scheduler: {e}")
+            finally:
+                # Strategy restoration reads auth/master-contract state via
+                # scoped sessions.  Do not let that snapshot block the Flow
+                # scheduler's first-boot CREATE TABLE on SQLite.
+                remove_all_scoped_sessions()
 
             try:
                 from services.flow_scheduler_service import init_flow_scheduler
@@ -804,6 +824,9 @@ def setup_environment(app):
                 restore_order_update_watches()
             except Exception:
                 logger.exception("Failed to restore Flow order-update watches")
+            finally:
+                # The Historify job store performs its own first-boot DDL next.
+                remove_all_scoped_sessions()
 
             try:
                 from services.historify_scheduler_service import init_historify_scheduler
