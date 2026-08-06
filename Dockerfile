@@ -1,6 +1,7 @@
 # ------------------------------ Python Builder Stage ----------------------- #
 FROM python:3.12-bullseye AS python-builder
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=3 update && \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     curl build-essential && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
@@ -28,7 +29,8 @@ FROM python:3.12-slim-bullseye AS production
 #     chromium + fonts-liberation are required by Kaleido 1.x (plotly static
 #     image export) which drives a real headless Chromium via choreographer.
 #     Without these, /chart in the Telegram bot silently fails inside Docker.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=3 update && \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     tzdata \
     curl \
     libopenblas0 \

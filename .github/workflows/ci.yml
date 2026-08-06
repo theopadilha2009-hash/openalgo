@@ -196,8 +196,12 @@ jobs:
   # canonical tags (:latest, :<sha>).
   docker-build:
     needs: [backend-lint, backend-test, frontend-build, security-scan]
-    # Skip for fork PRs (secrets not available)
-    if: github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push'
+    # Same-repository PRs build locally without publishing. Only the canonical
+    # repository may publish main: forks do not inherit the Docker Hub secrets.
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'push' && github.repository == 'marketcalls/openalgo')
     strategy:
       fail-fast: false
       matrix:
